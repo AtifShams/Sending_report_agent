@@ -1,5 +1,6 @@
 # Environment variables - NEVER commit these!
 config.env
+.token_cache.json
 .env
 
 # Virtual environments

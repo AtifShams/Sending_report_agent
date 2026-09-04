@@ -1,13 +1,13 @@
 # Oracle Patient Report Email Agent
 
-This agent runs both Oracle queries, creates one Excel workbook, and sends the workbook through Gmail SMTP.
+This agent runs both Oracle queries, creates one Excel workbook, and sends the workbook through Microsoft Graph.
 
 The workbook contains these sheets:
 
 - Expired Patients
 - Admitted Over 5 Days
 
-The sender template is set to atifshams6767@gmail.com.
+The sender is the signed-in Microsoft 365 account used during Outlook authentication.
 
 The second query uses Oracle date literal DATE '2026-06-01' instead of '01-jun-2026' so the report does not depend on Oracle language/date settings.
 
@@ -31,19 +31,14 @@ Open a terminal in this folder and run these commands:
 Fill in config.env with:
 
 - Oracle username, password, and DSN
-- Gmail App Password for atifshams6767@gmail.com
+- Microsoft Entra application client ID and tenant ID
 - recipient email addresses
 
-## Gmail Email Settings
+## Microsoft 365 Email Settings
 
-The default SMTP settings are:
+The agent authenticates with Microsoft Entra ID using the Microsoft Graph `Mail.Send` permission. Set `OUTLOOK_INTERACTIVE=true` or pass `--interactive` to use browser sign-in; otherwise, the agent uses device-code authentication when no cached token exists.
 
-    SMTP_HOST=smtp.gmail.com
-    SMTP_PORT=465
-    GMAIL_USER=atifshams6767@gmail.com
-    GMAIL_FROM=atifshams6767@gmail.com
-
-For GMAIL_APP_PASSWORD, use a Gmail App Password. Do not use your normal Gmail password. In Gmail, App Passwords usually require 2-Step Verification to be enabled first.
+The app registration must allow public client flows and have delegated `Mail.Send` permission with consent granted.
 
 ## Test Without Oracle Or Email
 

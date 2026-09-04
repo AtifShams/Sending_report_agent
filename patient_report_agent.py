@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import argparse
 import os
-import smtplib
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from email.message import EmailMessage
 from pathlib import Path
 from typing import Iterable
 
@@ -82,13 +80,12 @@ class Settings:
     oracle_password: str | None
     oracle_dsn: str | None
     oracle_client_lib_dir: str | None
-    gmail_user: str | None
-    gmail_app_password: str | None
-    gmail_from: str | None
+    azure_client_id: str | None
+    azure_tenant_id: str | None
+    outlook_token_cache: Path
+    outlook_interactive: bool
     recipients: tuple[str, ...]
     cc: tuple[str, ...]
-    smtp_host: str
-    smtp_port: int
     mail_subject: str
     mail_body: str
     output_dir: Path
@@ -142,16 +139,22 @@ def load_settings(config_path: Path, skip_db: bool, skip_email: bool) -> Setting
         oracle_password = require_env("ORACLE_PASSWORD")
         oracle_dsn = require_env("ORACLE_DSN")
 
-    gmail_user = os.getenv("GMAIL_USER")
-    gmail_app_password = os.getenv("GMAIL_APP_PASSWORD")
-    gmail_from = os.getenv("GMAIL_FROM") or gmail_user
+    azure_client_id = os.getenv("AZURE_CLIENT_ID")
+    azure_tenant_id = os.getenv("AZURE_TENANT_ID")
+    token_cache = Path(os.getenv("OUTLOOK_TOKEN_CACHE", script_dir / ".token_cache.json"))
+    if not token_cache.is_absolute():
+        token_cache = script_dir / token_cache
+    outlook_interactive = os.getenv("OUTLOOK_INTERACTIVE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     recipients = split_addresses(os.getenv("REPORT_RECIPIENTS"))
     cc = split_addresses(os.getenv("REPORT_CC"))
 
     if not skip_email:
-        gmail_user = require_env("GMAIL_USER")
-        gmail_app_password = require_env("GMAIL_APP_PASSWORD")
-        gmail_from = os.getenv("GMAIL_FROM") or gmail_user
+        azure_client_id = require_env("AZURE_CLIENT_ID")
+        azure_tenant_id = require_env("AZURE_TENANT_ID")
         recipients = split_addresses(require_env("REPORT_RECIPIENTS"))
 
     return Settings(
@@ -159,17 +162,16 @@ def load_settings(config_path: Path, skip_db: bool, skip_email: bool) -> Setting
         oracle_password=oracle_password,
         oracle_dsn=oracle_dsn,
         oracle_client_lib_dir=os.getenv("ORACLE_CLIENT_LIB_DIR") or None,
-        gmail_user=gmail_user,
-        gmail_app_password=gmail_app_password,
-        gmail_from=gmail_from,
+        azure_client_id=azure_client_id,
+        azure_tenant_id=azure_tenant_id,
+        outlook_token_cache=token_cache,
+        outlook_interactive=outlook_interactive,
         recipients=recipients,
         cc=cc,
-        smtp_host=os.getenv("SMTP_HOST", "smtp.gmail.com"),
-        smtp_port=int(os.getenv("SMTP_PORT", "465")),
         mail_subject=env_text("MAIL_SUBJECT", "Expired & Over Admitted Patient Report  - {run_date}"),
         mail_body=env_text(
             "MAIL_BODY",
-            "Dear Team,\n\nPlease find attached the list of expired and admitted over 5 days patient report.\n\nRegards,\nAutomation Agent",
+            "Dear Team,\n\nPlease find attached the list of expired and admitted over 5 days patient report.\n\nRegards,\nAtif Shams",
         ),
         output_dir=output_dir,
     )
@@ -301,29 +303,23 @@ def render_template(template: str) -> str:
     )
 
 
-def create_email(settings: Settings, report_path: Path) -> EmailMessage:
-    message = EmailMessage()
-    message["From"] = settings.gmail_from
-    message["To"] = ", ".join(settings.recipients)
-    if settings.cc:
-        message["Cc"] = ", ".join(settings.cc)
-    message["Subject"] = render_template(settings.mail_subject)
-    message.set_content(render_template(settings.mail_body))
-
-    message.add_attachment(
-        report_path.read_bytes(),
-        maintype="application",
-        subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        filename=report_path.name,
-    )
-    return message
-
-
 def send_email(settings: Settings, report_path: Path) -> None:
-    message = create_email(settings, report_path)
-    with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=60) as smtp:
-        smtp.login(settings.gmail_user, settings.gmail_app_password)
-        smtp.send_message(message)
+    from outlook_mail import get_access_token, send_mail_with_attachment
+
+    token = get_access_token(
+        settings.azure_client_id,
+        settings.azure_tenant_id,
+        settings.outlook_token_cache,
+        interactive=settings.outlook_interactive,
+    )
+    send_mail_with_attachment(
+        token,
+        list(settings.recipients),
+        render_template(settings.mail_subject),
+        render_template(settings.mail_body),
+        report_path,
+        cc=list(settings.cc) or None,
+    )
 
 
 def summarize_counts(frames: dict[str, pd.DataFrame]) -> Iterable[str]:
@@ -338,12 +334,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip-email", action="store_true", help="Create the workbook without sending email")
     parser.add_argument("--mock-data", action="store_true", help="Create a sample workbook without Oracle")
     parser.add_argument("--output-dir", type=Path, help="Override the report output folder")
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Sign in to Outlook with a browser if no cached token exists",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
     settings = load_settings(config_path=args.config, skip_db=args.mock_data, skip_email=args.skip_email)
+    if args.interactive:
+        settings = replace(settings, outlook_interactive=True)
     output_dir = args.output_dir or settings.output_dir
 
     frames = mock_reports() if args.mock_data else fetch_oracle_reports(settings)
